@@ -3,25 +3,21 @@ package send
 import (
 	"fmt"
 	"net"
-	"bufio"
 	"os"
 	"log"
 	"github.com/BlueEeyore/Data-Transfer-Project.git/file"
+	"github.com/BlueEeyore/Data-Transfer-Project.git/progress"
 	"encoding/json"
+	"encoding/binary"
+	"io"
+	"bytes"
+	"strings"
 )
 
-func Send(network, address, message string) (error) {
-	conn, err := net.Dial(network, address)
-	if err != nil {
-		log.Printf("failed to connect to network %v and address %v", network, address)
-		return err
-	}
-	defer conn.Close()
+const Kilobyte = 1024
 
-	fmt.Fprintf(conn, message)
-
-	return nil
-}
+// the size of the chunks written to connection at a time
+const ChunkSize = 32*1024
 
 func SendFile(network, address, inpFile string) {
 	// initialise a listener to address
@@ -32,19 +28,22 @@ func SendFile(network, address, inpFile string) {
 	defer ln.Close()
 
 	// read file bytes of inpFile
-	srcbytes, err := os.ReadFile(inpFile)
+	srcBytes, err := os.ReadFile(inpFile)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// initialise FileMessage type
-	fm := file.NewFile(inpFile, srcbytes)
+	// initialise file header type
+	fh := file.NewFileHeader(inpFile, int64(len(srcBytes)))
 
-	// convert to json
-	jbytes, err := json.Marshal(fm)
+	// convert file header to json
+	jfh, err := json.Marshal(fh)
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	// get the size of the file header to send first
+	fhSize := uint32(len(jfh))
 
 	// wait until someone dials and accept it
 	conn, err := ln.Accept()
@@ -53,32 +52,29 @@ func SendFile(network, address, inpFile string) {
 	}
 
 	// write json bytes to connection
-	_, err = conn.Write(jbytes)
+	_, err = writeToConn(conn, fhSize, jfh, srcBytes)
 	if err != nil {
 		log.Fatalln("failed to write bytes to connection", err)
 	}
 }
 
 
-func SendInput(network, address string) {
-	// connect to this address
-	conn, err := net.Dial(network, address)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer conn.Close()
-
-	// scan stdin line by line
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		inp := scanner.Text()
-		fmt.Fprintln(conn, inp)
+func writeToConn(conn net.Conn, fhSize uint32, jfh []byte, srcBytes []byte) (int64, error) {
+	// wrap connection in progress writer type (defined at top of module)
+	progressConn := progress.ProgressWriter{
+		Writer: conn,
+		Written: 0,
+		Total: int64(len(srcBytes)),
 	}
 
-	// send "/over" to signal end of message
-	fmt.Fprintln(conn, "/over")
+	// write file header size to connection
+	err := binary.Write(conn, binary.BigEndian, fhSize)
 
-	if err := scanner.Err(); err != nil {
-		log.Fatal(err)
-	}
+	// write file header to connection
+	_, err = conn.Write(jfh)
+
+	// write file to connection, printing progress
+	written, err := io.Copy(&progressConn, bytes.NewReader(srcBytes))
+
+	return written, err
 }

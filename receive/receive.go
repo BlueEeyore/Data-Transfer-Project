@@ -3,40 +3,40 @@ package receive
 import (
 	"net"
 	"io"
-	"bufio"
 	"log"
 	"fmt"
 	"os"
 	"github.com/BlueEeyore/Data-Transfer-Project.git/file"
+	"github.com/BlueEeyore/Data-Transfer-Project.git/progress"
 	"encoding/json"
+	"encoding/binary"
 	"strings"
 	"errors"
 	"strconv"
 )
 
-func ReceivePing(network, address string) (string, error) {
-	ln, err := net.Listen(network, address)
-	if err != nil {
-		log.Printf("failed to listen to network %v and address %v", network, address)
-		return "", err
-	}
-	defer ln.Close()
-
-	conn, err := ln.Accept()
-	if err != nil {
-		log.Println("failed to accept new client")
-		return "", err
-	}
-
-	msg, err := io.ReadAll(conn)
-	if err != nil {
-		log.Println("failed to read from connection")
-		return "", err
-	}
-
-	return string(msg), nil
+type ProgressReader struct {
+	Reader io.Reader
+	Received int64
+	Total int64
 }
 
+func (p *ProgressReader) Read(buf []byte) (int, error) {
+	nBytes, err := p.Reader.Read(buf)
+
+	p.Received += int64(nBytes)
+	printProgress(p.Received, p.Total)
+
+	return nBytes, err
+}
+
+func printProgress(received, total int64) {
+	percent := float64(received)/float64(total)*100
+	barWidth := 30
+	completed := int(float64(barWidth) * percent / 100)
+	progressBar := strings.Repeat("=", completed) + strings.Repeat(" ", barWidth-completed)
+	fmt.Printf("\r[%s] %6.2f%%", progressBar, percent)
+}
 
 func ReceiveFile(network, address string) {
 	// connect to this address
@@ -46,25 +46,60 @@ func ReceiveFile(network, address string) {
 	}
 	defer conn.Close()
 
-	// decode received json data into FileMessage format
-	var fm file.FileMessage
-	err = json.NewDecoder(conn).Decode(&fm)
+	bytesWritten, err := progressRead(conn)
 	if err != nil {
-		log.Fatalln("failed to json decode", err)
+		log.Fatalln("failed to read from connection", bytesWritten, "bytes written", err)
 	}
-
-	dstName := uniqueDstName(fm.Name)
-
-	// write bytes into new file with same name as received
-	// 0644 sets standard file permissions (owner: read/write, others: read-only)
-	err = os.WriteFile(dstName, fm.File, 0644)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	fmt.Printf("Saved to %v", dstName)
 
 	conn.Close()
+}
+
+func progressRead(conn net.Conn) (int64, error) {
+	// receive first 4 bytes: length of file header
+	var fhSize uint32
+	err := binary.Read(conn, binary.BigEndian, &fhSize)
+	if err != nil {
+		return 0, err
+	}
+
+	// receive file header
+	fhBytes := make([]byte, fhSize)
+	_, err = conn.Read(fhBytes)
+	if err != nil {
+		return 0, err
+	}
+
+	var fh file.FileHeader
+	err = json.Unmarshal(fhBytes, &fh)
+	if err != nil {
+		return 0, err
+	}
+
+	dstName := uniqueDstName(fh.Name)
+
+	// initialise connection progress reader type
+	progressConn := progress.ProgressWriter{
+		Reader: conn,
+		Received: 0,
+		Total: fh.Size,
+	}
+	
+	// create empty file
+	dst, err := os.Create(dstName)
+	if err != nil {
+		return 0, err
+	}
+	defer dst.Close()
+
+	// receive and store file
+	bytesWritten, err := io.CopyN(dst, &progressConn, fh.Size)
+	if err != nil {
+		return bytesWritten, err
+	}
+
+	fmt.Printf("Saved to %v\n", dstName)
+
+	return bytesWritten, err
 }
 
 func uniqueDstName(name string) (string) {
@@ -84,54 +119,4 @@ func uniqueDstName(name string) (string) {
 		i++
 	}
 	return dstName
-}
-
-
-
-func Receive(network, address string) {
-	ch := make(chan string)
-	go HandleReceive(network, address, ch)
-	
-	// print messages received on this address
-	for msg := range ch {
-		fmt.Println(msg)
-	}
-}
-
-func HandleReceive(network, address string, ch chan string) {
-	// make a listener for this address
-	ln, err := net.Listen(network, address)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer ln.Close()
-
-	for {
-		// wait for new connection and accept
-		conn, err := ln.Accept()
-		if err != nil {
-			log.Print(err)
-			continue
-		}
-
-		go handleConn(conn, ch)
-	}
-}
-
-
-func handleConn(conn net.Conn, ch chan string) {
-	// close connection after handled
-	defer conn.Close()
-
-	// read connection line by line and send to channel
-	scanner := bufio.NewScanner(conn)
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		if line == "/over" {
-			break
-		}
-
-		ch<-line
-	}
 }
