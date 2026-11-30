@@ -76,13 +76,6 @@ func progressRead(conn net.Conn) (int64, error) {
 	}
 
 	dstName := uniqueDstName(fh.Name)
-
-	// initialise connection progress reader type
-	progressConn := progress.ProgressWriter{
-		Reader: conn,
-		Received: 0,
-		Total: fh.Size,
-	}
 	
 	// create empty file
 	dst, err := os.Create(dstName)
@@ -91,8 +84,15 @@ func progressRead(conn net.Conn) (int64, error) {
 	}
 	defer dst.Close()
 
+	// initialise dst progress writer type
+	progressDst := progress.ProgressWriter{
+		Writer: dst,
+		Written: 0,
+		Total: fh.Size,
+	}
+
 	// receive and store file
-	bytesWritten, err := io.CopyN(dst, &progressConn, fh.Size)
+	bytesWritten, err := io.CopyN(&progressDst, conn, fh.Size)
 	if err != nil {
 		return bytesWritten, err
 	}

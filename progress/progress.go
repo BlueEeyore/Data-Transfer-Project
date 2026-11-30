@@ -2,6 +2,8 @@ package progress
 
 import (
 	"io"
+	"strings"
+	"fmt"
 )
 
 type ProgressWriter struct {

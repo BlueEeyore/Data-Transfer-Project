@@ -1,7 +1,6 @@
 package send
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"log"
@@ -11,7 +10,6 @@ import (
 	"encoding/binary"
 	"io"
 	"bytes"
-	"strings"
 )
 
 const Kilobyte = 1024
@@ -20,6 +18,11 @@ const Kilobyte = 1024
 const ChunkSize = 32*1024
 
 func SendFile(network, address, inpFile string) {
+	// sending protocol consists of:
+	// 4 byte number specifying length of file header
+	// json serialised file header containing name and size of file
+	// the file itself, sent in chunks
+
 	// initialise a listener to address
 	ln, err := net.Listen(network, address)
 	if err != nil {
@@ -51,7 +54,7 @@ func SendFile(network, address, inpFile string) {
 		log.Fatal(err)
 	}
 
-	// write json bytes to connection
+	// write to connection
 	_, err = writeToConn(conn, fhSize, jfh, srcBytes)
 	if err != nil {
 		log.Fatalln("failed to write bytes to connection", err)
@@ -74,7 +77,10 @@ func writeToConn(conn net.Conn, fhSize uint32, jfh []byte, srcBytes []byte) (int
 	_, err = conn.Write(jfh)
 
 	// write file to connection, printing progress
-	written, err := io.Copy(&progressConn, bytes.NewReader(srcBytes))
+	// using io.CopyN because it guarantees to send in chunks as required for progress bar
+	written, err := io.CopyN(&progressConn, bytes.NewReader(srcBytes), int64(len(srcBytes)))
+
+	fmt.Println("file sent")
 
 	return written, err
 }
